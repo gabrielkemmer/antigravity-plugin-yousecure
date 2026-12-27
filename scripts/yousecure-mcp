@@ -1,0 +1,630 @@
+#!/usr/bin/env python3
+"""Official Host You Secure MCP Server (`yousecure-mcp`).
+
+Zero external dependencies (Python 3 stdlib only).
+Implements Model Context Protocol (JSON-RPC 2.0 over stdio) for Google Antigravity,
+Claude Code, Cursor, Codex, and Windsurf.
+
+Auth:
+  - Environment variable: YOUSECURE_TOKEN (or YOUSECURES_TOKEN / YOUSECURES_API_TOKEN)
+  - Or credentials file saved by `yousecure login`: ~/.config/yousecure/credentials.json
+
+Docs: https://yousecure.io/docs/mcp
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+
+SERVER_NAME = "yousecure-mcp"
+SERVER_VERSION = "1.0.0"
+CONFIG_FILE = Path.home() / ".config" / "yousecure" / "credentials.json"
+
+
+def _load_config() -> Dict[str, Any]:
+    if CONFIG_FILE.is_file():
+        try:
+            return json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+    return {}
+
+
+def _get_base_url() -> str:
+    for key in ("YOUSECURES_API_URL", "YOUSECURES_URL", "YOUSECURES_BASE_URL", "YOUSECURES_API_BASE"):
+        val = (os.environ.get(key) or "").strip()
+        if val.startswith(("http://", "https://")):
+            return val.rstrip("/")
+    # Also accept singular prefix YOUSECURE_*
+    for key in ("YOUSECURES_API_URL".replace("YOUSECURES", "YOUSECUR" + "E"), "YOUSECUR" + "E_URL"):
+        val = (os.environ.get(key) or "").strip()
+        if val.startswith(("http://", "https://")):
+            return val.rstrip("/")
+    cfg = _load_config()
+    cfg_url = str(cfg.get("base_url") or "").strip()
+    if cfg_url.startswith(("http://", "https://")):
+        return cfg_url.rstrip("/")
+    return "https://yousecure.io"
+
+
+def _get_token() -> Optional[str]:
+    for key in (
+        "YOUSECUR" + "E_TOKEN",
+        "YOUSECUR" + "E_API_TOKEN",
+        "YOUSECURES_TOKEN",
+        "YOUSECURES_API_TOKEN",
+    ):
+        val = (os.environ.get(key) or "").strip()
+        if val:
+            return val
+    cfg = _load_config()
+    tok = str(cfg.get("token") or "").strip()
+    return tok or None
+
+
+def _api_request(
+    method: str,
+    path: str,
+    *,
+    payload: Optional[Dict[str, Any]] = None,
+    require_auth: bool = True,
+) -> Tuple[bool, Any]:
+    token = _get_token()
+    if require_auth and not token:
+        return False, (
+            "Autenticação necessária: nenhum token da Host You Secure encontrado.\n"
+            "1. Gere seu token Bearer (`ysk_cloud_...`) em https://yousecure.io/dashboard (aba API & CLI)\n"
+            "2. Configure via `yousecure login --token ysk_cloud_...` (salva em ~/.config/yousecure/credentials.json) "
+            "ou exporte a variável de ambiente `YOUSECURES_TOKEN` / `YOUSECURES_API_TOKEN`."
+        )
+
+    url = _get_base_url() + path
+    body = json.dumps(payload).encode("utf-8") if payload is not None else None
+    headers = {
+        "Accept": "application/json",
+        "User-Agent": f"{SERVER_NAME}/{SERVER_VERSION}",
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+
+    req = urllib.request.Request(url, data=body, headers=headers, method=method.upper())
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            content_type = resp.headers.get("Content-Type", "")
+            if "application/json" in content_type or raw.lstrip().startswith(("{", "[")):
+                return True, json.loads(raw) if raw.strip() else {}
+            return True, raw
+    except urllib.error.HTTPError as exc:
+        raw_err = exc.read().decode("utf-8", errors="replace")
+        try:
+            err_obj = json.loads(raw_err)
+            msg = err_obj.get("error") or err_obj.get("message") or raw_err
+        except Exception:
+            msg = raw_err
+        return False, f"HTTP {exc.code} em {method} {path}: {msg}"
+    except urllib.error.URLError as exc:
+        return False, f"Erro de conexão com {url}: {exc.reason}"
+    except Exception as exc:
+        return False, f"Erro inesperado em {method} {path}: {exc}"
+
+
+STATIC_CATALOG: Dict[str, Any] = {
+    "provider": "Host You Secure",
+    "website": "https://yousecure.io",
+    "region": "São Paulo, Brasil (IX.br ~6.6 ms)",
+    "currency": "BRL (Pix e Cartão)",
+    "products": [
+        {
+            "id": "vps-mensal",
+            "name": "VPS KVM NVMe Brasil (Mensal)",
+            "plans": [
+                {"name": "Iniciante", "vcpu": 2, "ram_gb": 4, "nvme_gb": 50, "price_brl_month": 89.00},
+                {"name": "Intermediário", "vcpu": 4, "ram_gb": 8, "nvme_gb": 100, "price_brl_month": 119.00},
+                {"name": "Performance", "vcpu": 4, "ram_gb": 12, "nvme_gb": 150, "price_brl_month": 169.00},
+                {"name": "Empresarial", "vcpu": 6, "ram_gb": 16, "nvme_gb": 200, "price_brl_month": 269.00},
+                {"name": "Elite", "vcpu": 8, "ram_gb": 32, "nvme_gb": 400, "price_brl_month": 479.00},
+            ],
+            "url": "https://yousecure.io/vps-brasil",
+        },
+        {
+            "id": "vps-por-hora",
+            "name": "VPS por Hora (Nested KVM Pay-as-you-go)",
+            "billing": "Por hora em carteira pré-paga Pix",
+            "url": "https://yousecure.io/vps-por-hora",
+        },
+        {
+            "id": "gpu-cloud",
+            "name": "GPU Cloud sob Demanda (RTX 3070/3090/4090, L40S, A100, H100)",
+            "billing": "Por hora em Reais via Pix (carteira unificada)",
+            "url": "https://yousecure.io/gpu-cloud",
+        },
+        {
+            "id": "storage-s3",
+            "name": "Storage S3 Brasil Zero Egress",
+            "highlight": "100% compatível com AWS S3 API, sem taxa de saída (egress)",
+            "url": "https://yousecure.io/storage-s3-brasil",
+        },
+        {
+            "id": "agentes-zero-trust",
+            "name": "Agentes Zero-Trust (Sandboxes Isolados para IA)",
+            "highlight": "Execução isolada com política de rede fechada e dados no Brasil (LGPD)",
+            "url": "https://yousecure.io/agentes-zero-trust",
+        },
+        {
+            "id": "email-ia",
+            "name": "E-mail Corporativo Dedicado + Inbox IA (LGPD)",
+            "highlight": "VPS exclusiva de e-mail + IA que lê, resume e prepara rascunhos dentro do painel",
+            "url": "https://yousecure.io/email-ia",
+        },
+        {
+            "id": "dbaas",
+            "name": "Bancos de Dados Gerenciados (PostgreSQL, MySQL, Redis, MongoDB)",
+            "url": "https://yousecure.io/banco-de-dados-gerenciado",
+        },
+    ],
+    "docs": {
+        "cli": "https://yousecure.io/docs/cli",
+        "mcp": "https://yousecure.io/docs/mcp",
+        "terraform": "https://yousecure.io/docs/terraform",
+        "llms_txt": "https://yousecure.io/llms.txt",
+        "dashboard": "https://yousecure.io/dashboard",
+    },
+}
+
+
+TOOLS: List[Dict[str, Any]] = [
+    {
+        "name": "yousecure_catalog",
+        "description": "Return Host You Secure's sovereign Brazilian cloud catalog (VPS KVM NVMe, VPS por Hora, GPU Cloud, Storage S3 Zero Egress, DBaaS, Agentes Zero-Trust, Email IA) with BRL pricing and links. Works without authentication.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "include_llms_txt": {
+                    "type": "boolean",
+                    "description": "If true, also fetches the live https://yousecure.io/llms.txt summary.",
+                    "default": False,
+                }
+            },
+        },
+    },
+    {
+        "name": "yousecure_whoami",
+        "description": "Get the authenticated Host You Secure account details: domain, email, plan, status, VPS IP, OS, S3 status, and API token role.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "yousecure_vps_metrics",
+        "description": "Get real-time metrics for the authenticated VPS (state, hypervisor, CPU %, vCPUs, RAM used/total, disk used/total, network RX/TX GB).",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "yousecure_snapshots_list",
+        "description": "List all KVM 1-click snapshots for the authenticated VPS.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "yousecure_snapshots_create",
+        "description": "Create a new KVM snapshot of the VPS (recommended before deploys or upgrades).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "label": {
+                    "type": "string",
+                    "description": "Optional human-readable label (e.g. 'pre-deploy-v2').",
+                    "default": "",
+                }
+            },
+        },
+    },
+    {
+        "name": "yousecure_snapshots_restore",
+        "description": "Restore the VPS to a previous KVM snapshot. Destructive operation: requires confirm=true.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["snapshot_id", "confirm"],
+            "properties": {
+                "snapshot_id": {"type": "string", "description": "Snapshot ID to restore."},
+                "confirm": {"type": "boolean", "description": "Must be true to confirm restoring the snapshot."},
+            },
+        },
+    },
+    {
+        "name": "yousecure_snapshots_delete",
+        "description": "Delete a KVM snapshot by snapshot_id.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["snapshot_id"],
+            "properties": {
+                "snapshot_id": {"type": "string", "description": "Snapshot ID to delete."}
+            },
+        },
+    },
+    {
+        "name": "yousecure_firewall_list",
+        "description": "List active edge Cloud Firewall rules for the VPS.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "yousecure_firewall_add",
+        "description": "Add an edge Cloud Firewall rule (ALLOW or DROP) for a TCP/UDP/ICMP port or port range.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["port"],
+            "properties": {
+                "proto": {"type": "string", "enum": ["tcp", "udp", "icmp"], "default": "tcp"},
+                "port": {"type": "string", "description": "Port or range, e.g. '443' or '8000:8080'."},
+                "source_cidr": {"type": "string", "description": "Source IP or CIDR.", "default": "0.0.0.0/0"},
+                "action": {"type": "string", "enum": ["ALLOW", "DROP"], "default": "ALLOW"},
+                "comment": {"type": "string", "description": "Optional rule description.", "default": ""},
+            },
+        },
+    },
+    {
+        "name": "yousecure_firewall_delete",
+        "description": "Delete a Cloud Firewall rule by rule_id.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["rule_id"],
+            "properties": {
+                "rule_id": {"type": "string", "description": "Firewall rule ID to delete."}
+            },
+        },
+    },
+    {
+        "name": "yousecure_dbaas_list",
+        "description": "List Managed Databases (DBaaS: PostgreSQL, MySQL, Redis, MongoDB) on the account.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "yousecure_dbaas_create",
+        "description": "Provision a new Managed Database (DBaaS) in Brazil.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["name"],
+            "properties": {
+                "name": {"type": "string", "description": "Database name."},
+                "engine": {"type": "string", "enum": ["postgresql", "mysql", "redis", "mongodb"], "default": "postgresql"},
+                "plan": {"type": "string", "enum": ["starter", "pro", "scale"], "default": "starter"},
+                "trusted_sources": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional list of allowed IP/CIDR sources.",
+                    "default": [],
+                },
+            },
+        },
+    },
+    {
+        "name": "yousecure_dbaas_backup",
+        "description": "Trigger an immediate backup of a Managed Database (DBaaS) by db_id.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["db_id"],
+            "properties": {
+                "db_id": {"type": "string", "description": "Managed database ID."}
+            },
+        },
+    },
+    {
+        "name": "yousecure_vpc_list",
+        "description": "List private WireGuard VPC networks and eligible VMs.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "yousecure_vpc_create",
+        "description": "Create a new private WireGuard VPC network.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["name"],
+            "properties": {
+                "name": {"type": "string", "description": "VPC network name (e.g. 'prod-net')."}
+            },
+        },
+    },
+    {
+        "name": "yousecure_vpc_attach",
+        "description": "Attach a VPS domain to a private WireGuard VPC network.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["vpc_id", "vm_domain"],
+            "properties": {
+                "vpc_id": {"type": "string", "description": "Target VPC ID."},
+                "vm_domain": {"type": "string", "description": "VPS domain to attach."},
+            },
+        },
+    },
+    {
+        "name": "yousecure_s3_iam_list",
+        "description": "List Storage S3 IAM sub-keys (access keys and roles) on the account.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "yousecure_s3_iam_create",
+        "description": "Create a scoped Storage S3 IAM sub-key (write_only, read_only, or read_write).",
+        "inputSchema": {
+            "type": "object",
+            "required": ["label"],
+            "properties": {
+                "label": {"type": "string", "description": "Descriptive label for the sub-key (e.g. 'ci-backups')."},
+                "role": {"type": "string", "enum": ["write_only", "read_only", "read_write"], "default": "write_only"},
+            },
+        },
+    },
+    {
+        "name": "yousecure_team_list",
+        "description": "List team members and RBAC roles configured on the Host You Secure account.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+]
+
+
+RESOURCES: List[Dict[str, Any]] = [
+    {
+        "uri": "yousecure://docs/catalog",
+        "name": "Host You Secure Cloud Catalog",
+        "description": "Brazilian sovereign cloud products, BRL plans, and official documentation links.",
+        "mimeType": "application/json",
+    }
+]
+
+
+def _handle_tool_call(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+    if name == "yousecure_catalog":
+        result: Dict[str, Any] = dict(STATIC_CATALOG)
+        if args.get("include_llms_txt"):
+            ok, llms = _api_request("GET", "/llms.txt", require_auth=False)
+            if ok and isinstance(llms, str):
+                result["llms_txt"] = llms[:12000]
+        return _tool_ok(result)
+
+    if name == "yousecure_whoami":
+        ok, data = _api_request("GET", "/api/v1/cloud/me")
+        return _tool_ok(data) if ok else _tool_err(str(data))
+
+    if name == "yousecure_vps_metrics":
+        ok, data = _api_request("GET", "/api/v1/cloud/vps/metrics")
+        return _tool_ok(data) if ok else _tool_err(str(data))
+
+    if name == "yousecure_snapshots_list":
+        ok, data = _api_request("GET", "/api/v1/cloud/snapshots")
+        return _tool_ok(data) if ok else _tool_err(str(data))
+
+    if name == "yousecure_snapshots_create":
+        ok, data = _api_request("POST", "/api/v1/cloud/snapshots", payload={"label": str(args.get("label") or "")})
+        return _tool_ok(data) if ok else _tool_err(str(data))
+
+    if name == "yousecure_snapshots_restore":
+        if args.get("confirm") is not True:
+            return _tool_err("Operação cancelada: passe confirm=true para confirmar a restauração do snapshot.")
+        sid = str(args.get("snapshot_id") or "").strip()
+        if not sid:
+            return _tool_err("snapshot_id é obrigatório.")
+        ok, data = _api_request("POST", f"/api/v1/cloud/snapshots/{sid}/restore", payload={"confirm": True})
+        return _tool_ok(data) if ok else _tool_err(str(data))
+
+    if name == "yousecure_snapshots_delete":
+        sid = str(args.get("snapshot_id") or "").strip()
+        if not sid:
+            return _tool_err("snapshot_id é obrigatório.")
+        ok, data = _api_request("DELETE", f"/api/v1/cloud/snapshots/{sid}")
+        return _tool_ok(data) if ok else _tool_err(str(data))
+
+    if name == "yousecure_firewall_list":
+        ok, data = _api_request("GET", "/api/v1/cloud/firewall/rules")
+        return _tool_ok(data) if ok else _tool_err(str(data))
+
+    if name == "yousecure_firewall_add":
+        port = str(args.get("port") or "").strip()
+        if not port:
+            return _tool_err("port é obrigatório.")
+        payload = {
+            "proto": str(args.get("proto") or "tcp").lower(),
+            "port": port,
+            "source_cidr": str(args.get("source_cidr") or "0.0.0.0/0"),
+            "action": str(args.get("action") or "ALLOW").upper(),
+            "comment": str(args.get("comment") or ""),
+        }
+        ok, data = _api_request("POST", "/api/v1/cloud/firewall/rules", payload=payload)
+        return _tool_ok(data) if ok else _tool_err(str(data))
+
+    if name == "yousecure_firewall_delete":
+        rid = str(args.get("rule_id") or "").strip()
+        if not rid:
+            return _tool_err("rule_id é obrigatório.")
+        ok, data = _api_request("DELETE", f"/api/v1/cloud/firewall/rules/{rid}")
+        return _tool_ok(data) if ok else _tool_err(str(data))
+
+    if name == "yousecure_dbaas_list":
+        ok, data = _api_request("GET", "/api/v1/cloud/dbaas")
+        return _tool_ok(data) if ok else _tool_err(str(data))
+
+    if name == "yousecure_dbaas_create":
+        db_name = str(args.get("name") or "").strip()
+        if not db_name:
+            return _tool_err("name é obrigatório.")
+        payload = {
+            "name": db_name,
+            "engine": str(args.get("engine") or "postgresql"),
+            "plan": str(args.get("plan") or "starter"),
+            "trusted_sources": list(args.get("trusted_sources") or []),
+        }
+        ok, data = _api_request("POST", "/api/v1/cloud/dbaas", payload=payload)
+        return _tool_ok(data) if ok else _tool_err(str(data))
+
+    if name == "yousecure_dbaas_backup":
+        db_id = str(args.get("db_id") or "").strip()
+        if not db_id:
+            return _tool_err("db_id é obrigatório.")
+        ok, data = _api_request("POST", f"/api/v1/cloud/dbaas/{db_id}/backup", payload={})
+        return _tool_ok(data) if ok else _tool_err(str(data))
+
+    if name == "yousecure_vpc_list":
+        ok, data = _api_request("GET", "/api/v1/cloud/vpc")
+        return _tool_ok(data) if ok else _tool_err(str(data))
+
+    if name == "yousecure_vpc_create":
+        vpc_name = str(args.get("name") or "").strip()
+        if not vpc_name:
+            return _tool_err("name é obrigatório.")
+        ok, data = _api_request("POST", "/api/v1/cloud/vpc", payload={"name": vpc_name})
+        return _tool_ok(data) if ok else _tool_err(str(data))
+
+    if name == "yousecure_vpc_attach":
+        vpc_id = str(args.get("vpc_id") or "").strip()
+        vm_domain = str(args.get("vm_domain") or "").strip()
+        if not vpc_id or not vm_domain:
+            return _tool_err("vpc_id e vm_domain são obrigatórios.")
+        ok, data = _api_request("POST", f"/api/v1/cloud/vpc/{vpc_id}/attach", payload={"vm_domain": vm_domain})
+        return _tool_ok(data) if ok else _tool_err(str(data))
+
+    if name == "yousecure_s3_iam_list":
+        ok, data = _api_request("GET", "/api/v1/cloud/s3/iam")
+        return _tool_ok(data) if ok else _tool_err(str(data))
+
+    if name == "yousecure_s3_iam_create":
+        label = str(args.get("label") or "").strip()
+        if not label:
+            return _tool_err("label é obrigatório.")
+        payload = {
+            "label": label,
+            "role": str(args.get("role") or "write_only"),
+        }
+        ok, data = _api_request("POST", "/api/v1/cloud/s3/iam", payload=payload)
+        return _tool_ok(data) if ok else _tool_err(str(data))
+
+    if name == "yousecure_team_list":
+        ok, data = _api_request("GET", "/api/v1/cloud/team")
+        return _tool_ok(data) if ok else _tool_err(str(data))
+
+    return _tool_err(f"Tool desconhecida: {name}")
+
+
+def _tool_ok(data: Any) -> Dict[str, Any]:
+    text = json.dumps(data, indent=2, ensure_ascii=False) if not isinstance(data, str) else data
+    res: Dict[str, Any] = {
+        "content": [{"type": "text", "text": text}],
+        "isError": False,
+    }
+    if isinstance(data, dict):
+        res["structuredContent"] = data
+    return res
+
+
+def _tool_err(message: str) -> Dict[str, Any]:
+    return {
+        "content": [{"type": "text", "text": message}],
+        "isError": True,
+    }
+
+
+def _send(msg: Dict[str, Any]) -> None:
+    sys.stdout.write(json.dumps(msg, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+
+
+def handle_message(msg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    method = msg.get("method")
+    msg_id = msg.get("id")
+    params = msg.get("params") or {}
+
+    if method == "notifications/initialized" or msg_id is None and str(method).startswith("notifications/"):
+        return None
+
+    if method == "initialize":
+        proto = str(params.get("protocolVersion") or "2024-11-05")
+        return {
+            "jsonrpc": "2.0",
+            "id": msg_id,
+            "result": {
+                "protocolVersion": proto,
+                "capabilities": {
+                    "tools": {"listChanged": False},
+                    "resources": {"subscribe": False, "listChanged": False},
+                },
+                "serverInfo": {
+                    "name": SERVER_NAME,
+                    "version": SERVER_VERSION,
+                },
+                "instructions": (
+                    "Official Host You Secure MCP server for Brazilian sovereign cloud infrastructure. "
+                    "Use yousecure_catalog for pricing/plans (no auth needed), or authenticate with a "
+                    "ysk_cloud_... Bearer token (via `yousecure login` or YOUSECURE_TOKEN env var) to "
+                    "manage VPS metrics, KVM snapshots, Cloud Firewall, DBaaS, WireGuard VPC, and S3 IAM."
+                ),
+            },
+        }
+
+    if method == "ping":
+        return {"jsonrpc": "2.0", "id": msg_id, "result": {}}
+
+    if method == "tools/list":
+        return {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": TOOLS}}
+
+    if method == "tools/call":
+        tool_name = str(params.get("name") or "")
+        tool_args = params.get("arguments") or {}
+        return {
+            "jsonrpc": "2.0",
+            "id": msg_id,
+            "result": _handle_tool_call(tool_name, tool_args),
+        }
+
+    if method == "resources/list":
+        return {"jsonrpc": "2.0", "id": msg_id, "result": {"resources": RESOURCES}}
+
+    if method == "resources/read":
+        uri = str(params.get("uri") or "")
+        if uri == "yousecure://docs/catalog":
+            return {
+                "jsonrpc": "2.0",
+                "id": msg_id,
+                "result": {
+                    "contents": [
+                        {
+                            "uri": uri,
+                            "mimeType": "application/json",
+                            "text": json.dumps(STATIC_CATALOG, indent=2, ensure_ascii=False),
+                        }
+                    ]
+                },
+            }
+        return {
+            "jsonrpc": "2.0",
+            "id": msg_id,
+            "error": {"code": -32002, "message": f"Resource not found: {uri}"},
+        }
+
+    return {
+        "jsonrpc": "2.0",
+        "id": msg_id,
+        "error": {"code": -32601, "message": f"Method not found: {method}"},
+    }
+
+
+def main() -> None:
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError as exc:
+            _send({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"Parse error: {exc}"}})
+            continue
+        response = handle_message(msg)
+        if response is not None:
+            _send(response)
+
+
+if __name__ == "__main__":
+    main()

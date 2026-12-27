@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "yousecure": {
+      "command": "python3",
+      "args": ["${PLUGIN_ROOT}/scripts/yousecure-mcp"]
+    }
+  }
+}

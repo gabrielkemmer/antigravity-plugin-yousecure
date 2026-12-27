@@ -1,0 +1,18 @@
+{
+  "name": "yousecure",
+  "displayName": "Host You Secure",
+  "version": "1.0.0",
+  "description": "Manage Host You Secure Brazilian sovereign cloud infrastructure (VPS KVM NVMe, Snapshots, Cloud Firewall, DBaaS, WireGuard VPC, Storage S3 IAM, GPU Cloud, and Zero-Trust Agents) directly from Antigravity.",
+  "author": {
+    "name": "Host You Secure",
+    "url": "https://yousecure.io"
+  },
+  "homepage": "https://yousecure.io/docs/mcp",
+  "repository": "https://github.com/gabrielkemmer/antigravity-plugin-yousecure",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Show my Host You Secure account, VPS IP, and real-time CPU/RAM/disk metrics",
+    "Create a pre-deploy KVM snapshot and list my Cloud Firewall rules on You Secure",
+    "Compare Host You Secure Brazilian VPS, GPU Cloud, and Storage S3 plans in BRL"
+  ]
+}
